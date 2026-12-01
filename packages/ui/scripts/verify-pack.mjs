@@ -42,6 +42,12 @@ const CSS_ENTRYPOINTS = [
 
 const uiPkg = JSON.parse(readFileSync(path.join(pkgDir, 'package.json'), 'utf8'))
 const MONACO_EDITOR_VERSION = uiPkg.peerDependencies['monaco-editor']
+const MARKDOWN_PEERS = Object.fromEntries(
+  ['@streamdown/math', '@streamdown/mermaid', 'katex'].map((name) => [
+    name,
+    uiPkg.peerDependencies[name],
+  ]),
+)
 
 // npm force-includes README* and LICENSE* whatever `files` says, so a
 // contributor-facing doc left in the package root reaches consumers.
@@ -107,6 +113,10 @@ try {
           // Optional peer: installed in the fixture so the editor entrypoint
           // type-resolves; consumers without it simply skip that subpath.
           'monaco-editor': MONACO_EDITOR_VERSION,
+          // Optional peers for Markdown's math and diagrams: every entry that
+          // renders Markdown resolves them, so the fixture installs them as a
+          // host that renders Markdown does.
+          ...MARKDOWN_PEERS,
           // streamdown's public types (surfaced via ChatUIConfig's
           // markdownComponents) reference mermaid, whose declarations import
           // type-fest without declaring it; a strict consumer without
