@@ -48,6 +48,17 @@ const MARKDOWN_PEERS = Object.fromEntries(
     uiPkg.peerDependencies[name],
   ]),
 )
+// The entries the README tells a host to install MARKDOWN_PEERS for. A host
+// that imports only the others installs none of them.
+const MARKDOWN_ENTRIES = ['.', './ai', './graph', './file-explorer']
+
+const specifiersOf = (source) =>
+  [
+    /^\s*import\s*(?:[^'"]*?\bfrom\s*)?["']([^"']+)["']/gm,
+    /^\s*export\s*(?:type\s+)?(?:\*(?:\s*as\s+\w+)?|\{[^}]*\})\s*from\s*["']([^"']+)["']/gm,
+    /\bimport\(\s*["']([^"']+)["']\s*\)/g,
+    /^\/\/\/\s*<reference\s+types\s*=\s*["']([^"']+)["']/gm,
+  ].flatMap((statement) => [...source.matchAll(statement)].map(([, spec]) => spec))
 
 // npm force-includes README* and LICENSE* whatever `files` says, so a
 // contributor-facing doc left in the package root reaches consumers.
@@ -275,14 +286,7 @@ try {
       const start = path.join(fixture, `node_modules/@parallelworks/ui/dist/${entry}${extension}`)
       const reachedFrom = new Map([[start, null]])
       for (const file of reachedFrom.keys()) {
-        const source = readFileSync(file, 'utf8')
-        const specifiers = [
-          /^\s*import\s*(?:[^'"]*?\bfrom\s*)?["']([^"']+)["']/gm,
-          /^\s*export\s*(?:type\s+)?(?:\*(?:\s*as\s+\w+)?|\{[^}]*\})\s*from\s*["']([^"']+)["']/gm,
-          /\bimport\(\s*["']([^"']+)["']\s*\)/g,
-          /^\/\/\/\s*<reference\s+types\s*=\s*["']([^"']+)["']/gm,
-        ].flatMap((statement) => [...source.matchAll(statement)].map(([, spec]) => spec))
-        for (const spec of specifiers) {
+        for (const spec of specifiersOf(readFileSync(file, 'utf8'))) {
           if (packages.some((name) => spec === name || spec.startsWith(`${name}/`))) {
             continue
           }
@@ -301,6 +305,35 @@ try {
         }
       }
     }
+  }
+
+  console.log("• asserting only the entries the README names reach Markdown's optional peers")
+  // A bundler resolves every import an entry reaches, lazy ones too, so an
+  // entry that starts rendering Markdown breaks a host without the peers.
+  const uiDir = path.join(fixture, 'node_modules/@parallelworks/ui')
+  const reachesPeer = (entry) => {
+    const reached = new Set([path.join(uiDir, entry)])
+    for (const file of reached) {
+      for (const spec of specifiersOf(readFileSync(file, 'utf8'))) {
+        if (
+          Object.keys(MARKDOWN_PEERS).some((name) => spec === name || spec.startsWith(`${name}/`))
+        ) {
+          return true
+        }
+        if (spec.startsWith('.') && spec.endsWith('.js')) {
+          reached.add(path.resolve(path.dirname(file), spec))
+        }
+      }
+    }
+    return false
+  }
+  const markdownEntries = Object.entries(uiPkg.publishConfig.exports)
+    .filter(([, target]) => typeof target === 'object' && reachesPeer(target.import))
+    .map(([subpath]) => subpath)
+  if (markdownEntries.sort().join() !== [...MARKDOWN_ENTRIES].sort().join()) {
+    throw new Error(
+      `entries reaching Markdown's peers are ${markdownEntries.join(', ')}, the README names ${MARKDOWN_ENTRIES.join(', ')}`,
+    )
   }
 
   console.log('• importing every entrypoint under Node ESM')
