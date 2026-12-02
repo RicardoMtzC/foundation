@@ -628,6 +628,7 @@ type PagedHistoryArgs = {
   pageItems: number
   delayMs: number
   matchesCalls: boolean
+  findReadsStored: boolean
 }
 
 /** Whether the host's server finds the query in an item: in what the view shows of it, and with
@@ -663,6 +664,7 @@ function PagedHistoryExample({
   pageItems,
   delayMs,
   matchesCalls,
+  findReadsStored,
 }: PagedHistoryArgs) {
   const items = useMemo(() => {
     const made = makeAgentHistory(turns, calls)
@@ -754,6 +756,7 @@ function PagedHistoryExample({
           flush
           foldEveryRun
           find
+          findReadsStored={findReadsStored}
           pinPrompt
           workingIndicator={false}
           {...(paged
@@ -778,14 +781,28 @@ function PagedHistoryExample({
  *  and stepping back past the earliest waits for the next. Unpaged, the host gives it all at once.
  *  With `matchesCalls`, the host's server also matches what calls ran and returned, which the view
  *  folds away: find asks again while what loaded shows no match, so `server.go` finds the first
- *  prompt, and `partition` ends at "No results". */
+ *  prompt, and `partition` ends at "No results". With `findReadsStored`, find reads out of sight
+ *  only the messages whose stored text holds the query: `Shard 3 passed` reads one turn's reply
+ *  rather than all of them, and `Searched for` (a folded run's line) counts only the runs drawn. */
 export const PagedHistory: StoryObj<PagedHistoryArgs> = {
-  args: { paged: true, turns: 100, calls: 40, pageItems: 400, delayMs: 600, matchesCalls: false },
+  args: {
+    paged: true,
+    turns: 100,
+    calls: 40,
+    pageItems: 400,
+    delayMs: 600,
+    matchesCalls: false,
+    findReadsStored: false,
+  },
   argTypes: {
     paged: { control: 'boolean', description: 'Load a page at a time, or all of it at once' },
     matchesCalls: {
       control: 'boolean',
       description: 'The server also matches what calls ran and returned, which the view folds away',
+    },
+    findReadsStored: {
+      control: 'boolean',
+      description: 'Find reads out of sight only the messages whose stored text holds the query',
     },
     turns: { control: { type: 'range', min: 2, max: 200, step: 1 } },
     calls: { control: { type: 'range', min: 1, max: 100, step: 1 } },
@@ -799,6 +816,63 @@ export const PagedHistory: StoryObj<PagedHistoryArgs> = {
     },
   },
   render: (args) => <PagedHistoryExample key={JSON.stringify(args)} {...args} />,
+}
+
+type LongTurnArgs = { calls: number }
+
+/** A session whose last turn made hundreds of calls, narrated as it went, with some code. */
+function longTurn(calls: number): ChatMessage[] {
+  const parts: NonNullable<ChatMessage['parts']> = []
+  for (let i = 1; i <= calls; i++) {
+    if (i % 4 === 1) {
+      parts.push({
+        kind: 'text',
+        text:
+          i % 40 === 1
+            ? `Checked ${i - 1} files so far. The listener closes here:\n\n\`\`\`go\nfunc (s *Server) Shutdown(ctx context.Context) error {\n\ts.draining.Store(true)\n\treturn s.listener.Close()\n}\n\`\`\``
+            : `Checked ${i - 1} files so far.`,
+      })
+    }
+    parts.push(
+      makeToolCallPart({ name: ['ReadFile', 'GrepSearch', 'Bash'][i % 3], resultLines: 2 }),
+    )
+  }
+  parts.push({ kind: 'text', text: 'Every listener now closes after the drain.' })
+  return [
+    ...historyMessages(makeAgentHistory(3, 24), 0, Number.POSITIVE_INFINITY),
+    makeMessage({
+      id: 'long-ask',
+      role: 'user',
+      content: 'Find every listener that outlives a drain.',
+    }),
+    makeMessage({ id: 'long-work', role: 'assistant', content: null, parts }),
+  ]
+}
+
+/** A turn of hundreds of calls is drawn in slices near the view: opening the session draws its
+ *  end, and scrolling up draws the rest as the reader reaches it, while the row in view stays
+ *  put. Its runs fold once across slices, the prompt pins over any of them, find reaches all of
+ *  it, and Copy under its end takes the whole reply. */
+export const LongTurn: StoryObj<LongTurnArgs> = {
+  args: { calls: 880 },
+  argTypes: { calls: { control: { type: 'range', min: 10, max: 2000, step: 10 } } },
+  render: ({ calls }) => (
+    <StoryChat>
+      <StoryViewport>
+        <SessionView
+          key={calls}
+          sessionKey="story-long-turn"
+          messages={longTurn(calls)}
+          onSend={async () => true}
+          flush
+          foldEveryRun
+          find
+          pinPrompt
+          workingIndicator={false}
+        />
+      </StoryViewport>
+    </StoryChat>
+  ),
 }
 
 // The end of a session whose first page starts in the middle of the second turn's reply.

@@ -20,9 +20,10 @@ import { CheckIcon, ClockIcon } from '../../icons'
 import { useChat, useChatStream } from '../core/ChatProvider'
 import { type ApprovalAnswerHandler, useChatConfig } from '../core/config'
 import { ReaderHoldContext } from '../core/readerHold'
+import { laterSlice, replyOf, sliceReplies } from '../core/replySlices'
 import { createRowMemory, RowMemoryContext, useExpandAll } from '../core/rowMemory'
 import type { TextIndex } from '../core/textIndex'
-import { rowOf, visibleText } from '../core/transcriptFind'
+import { rowOf, storedHolds, visibleText } from '../core/transcriptFind'
 import { type LoadReply, replyText } from '../core/useKeyboardShortcuts'
 import type { ChatMessage as Message, ToolCallPart } from '../types'
 import Markdown from '../ui/Markdown'
@@ -78,19 +79,24 @@ function windowEnd(messages: Message[], start: number): number {
   return i > start ? turnEnd(messages, i - 1) : i
 }
 
-/** The prompt that opens the turn `i` is in. */
+/** Where the list may start or end what it draws: at a prompt, or at a slice of a long reply. */
+function opens(message: Message | undefined): boolean {
+  return message?.role === 'user' || laterSlice(message)
+}
+
+/** The prompt that opens the turn `i` is in, or the slice of a long reply it is. */
 function turnStart(messages: Message[], i: number): number {
   let at = i
-  while (at > 0 && messages[at]?.role !== 'user') {
+  while (at > 0 && !opens(messages[at])) {
     at--
   }
   return at
 }
 
-/** Where the turn `i` is in ends: before the next prompt. */
+/** Where the turn `i` is in ends: before the next prompt, or the next slice of a long reply. */
 function turnEnd(messages: Message[], i: number): number {
   let at = i + 1
-  while (at < messages.length && messages[at]?.role !== 'user') {
+  while (at < messages.length && !opens(messages[at])) {
     at++
   }
   return at
@@ -117,8 +123,15 @@ function heldRows(content: Element): HTMLElement[] {
 const READ_PARTS = 50
 
 /** The next messages to read for a search: those the list doesn't draw and
- *  hasn't read, about READ_PARTS parts of them, nearest the window first. */
-function unread(messages: Message[], start: number, end: number, index: TextIndex): Message[] {
+ *  hasn't read, about READ_PARTS parts of them, nearest the window first. With a
+ *  query, only those whose stored text holds it. */
+function unread(
+  messages: Message[],
+  start: number,
+  end: number,
+  index: TextIndex,
+  query: string | undefined,
+): Message[] {
   const picked: number[] = []
   let parts = 0
   let up = start - 1
@@ -128,7 +141,12 @@ function unread(messages: Message[], start: number, end: number, index: TextInde
     const i = (upward && up >= 0) || down >= messages.length ? up-- : down++
     upward = !upward
     const message = messages[i]
-    if (!message || message.pseudo || index.get(message) !== undefined) {
+    if (
+      !message ||
+      message.pseudo ||
+      index.get(message) !== undefined ||
+      (query !== undefined && !storedHolds(messages, i, query))
+    ) {
       continue
     }
     picked.push(i)
@@ -206,6 +224,9 @@ interface ChatMessageListProps {
   textIndex?: TextIndex | undefined
   /** Reads the messages it doesn't draw into textIndex, a few at a time. */
   indexing?: boolean | undefined
+  /** Reads only the messages it doesn't draw whose stored text holds this query, as
+   *  `storedHolds` tells: the others are not drawn to be read. */
+  readsStored?: string | undefined
   /** Asks for the messages before the first one given, once the reader is within two screens
    *  of it, or as the list opens when what it was given is shorter than that. It asks once for
    *  each first message, and not while `loadingStart` is set. Unset once the conversation's
@@ -233,7 +254,7 @@ export interface ChatMessageListHandle {
 }
 
 export default function ChatMessageList({
-  messages,
+  messages: given,
   allMessages,
   streamingMessage: streamingMessageProp,
   queuedMessages,
@@ -263,12 +284,14 @@ export default function ChatMessageList({
   whole = false,
   textIndex,
   indexing = false,
+  readsStored,
   onReachStart,
   loadingStart = false,
   earlierPrompt,
   loadReply,
   ref,
 }: ChatMessageListProps) {
+  const messages = useMemo(() => sliceReplies(given), [given])
   const { adapter, isStreaming: providerStreaming } = useChat()
   const { isThinking, streamingContent, streamingReasoning, streamingParts, thinkingStartTime } =
     useChatStream()
@@ -408,13 +431,13 @@ export default function ChatMessageList({
     }
     // The page goes on between batches.
     const timer = setTimeout(() => {
-      const next = unread(messages, start, end, textIndex)
+      const next = unread(messages, start, end, textIndex, readsStored)
       if (next.length > 0) {
         setReading(next)
       }
     }, 0)
     return () => clearTimeout(timer)
-  }, [indexing, textIndex, reading, messages, start, end, memory])
+  }, [indexing, readsStored, textIndex, reading, messages, start, end, memory])
   useLayoutEffect(() => {
     if (reading.length === 0 || !textIndex) {
       return
@@ -680,11 +703,8 @@ export default function ChatMessageList({
     anchorFrameRef.current = requestAnimationFrame(() => {
       const el = containerRef.current
       const above = el ? promptAbove(el) : null
-      setAnchor(
-        el && above === undefined
-          ? earlierPromptAbove(el, windowRef.current.start)
-          : (above ?? null),
-      )
+      const { messages: all, start: first } = windowRef.current
+      setAnchor(el && above === undefined ? promptBeforeWindow(el, all, first) : (above ?? null))
       setGutter(el ? el.offsetWidth - el.clientWidth : 0)
     })
   }, [pinPrompt])
@@ -717,6 +737,18 @@ export default function ChatMessageList({
           (r) => r.dataset['prompt'] === anchor,
         )
       : undefined
+    // A prompt the list let go of, above the slices of a long reply: drawn, then gone to.
+    if (el && !row && typeof anchor === 'string') {
+      isNearBottomRef.current = false
+      setPinned(false)
+      void reveal(anchor).then(() => {
+        const drawn = [...el.querySelectorAll<HTMLElement>('[data-prompt]')].find(
+          (r) => r.dataset['prompt'] === anchor,
+        )
+        drawn?.focus({ preventScroll: true })
+      })
+      return
+    }
     if (!el || !row) {
       return
     }
@@ -726,7 +758,7 @@ export default function ChatMessageList({
     el.scrollTo({ top, behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
     // The pin goes once its prompt shows, so focus moves to the prompt rather than to the page.
     row.focus({ preventScroll: true })
-  }, [anchor])
+  }, [anchor, reveal])
 
   // Scroll to bottom on initial load / conversation switch — runs before paint
   const hadMessagesRef = useRef(false)
@@ -1145,16 +1177,30 @@ function promptAbove(container: HTMLElement): string | null | undefined {
   return undefined
 }
 
-/** The earlier prompt, while the top of the view is in the messages drawn from the first one
- *  given, before any prompt among them. Without its text, the pin shows nothing there. */
-function earlierPromptAbove(container: HTMLElement, start: number): typeof EARLIER_PROMPT | null {
+/** The prompt of the turn the first message drawn is in, while the top of the view is in the
+ *  messages drawn before any prompt among them: the one before those drawn, as a long reply drawn
+ *  from a slice has, or the earlier prompt, before the first message given. Without its text, the
+ *  pin shows nothing there. */
+function promptBeforeWindow(
+  container: HTMLElement,
+  messages: Message[],
+  start: number,
+): string | typeof EARLIER_PROMPT | null {
   const first = container.querySelector<HTMLElement>('[data-transcript] > [data-row]')
-  return start === 0 &&
-    first &&
-    !first.hasAttribute('data-prompt') &&
-    first.getBoundingClientRect().top <= container.getBoundingClientRect().top + 1
-    ? EARLIER_PROMPT
-    : null
+  if (
+    !first ||
+    first.hasAttribute('data-prompt') ||
+    first.getBoundingClientRect().top > container.getBoundingClientRect().top + 1
+  ) {
+    return null
+  }
+  for (let i = start - 1; i >= 0; i--) {
+    const message = messages[i]
+    if (message?.role === 'user') {
+      return message.id
+    }
+  }
+  return EARLIER_PROMPT
 }
 
 /** The prompt's first line, marked when more follows, as the terminal pins it. */
@@ -1182,7 +1228,7 @@ function useReplySeams(
     }
     const hostDrawn = (name: string) => !!toolRenderers?.[name]
     const joinsRollup = (part: ToolCallPart, message: Message) => {
-      const p = toolPresentation?.(part, message)
+      const p = toolPresentation?.(part, replyOf(message))
       return !!p?.rollup && !p.open
     }
     const previous = kept.current
@@ -1231,7 +1277,7 @@ function replySeams(
   const last = reply.at(-1)
   const said =
     cut && loadReply && last
-      ? () => loadReply(last.id)
+      ? () => loadReply(replyOf(last).id)
       : reply.map(replyText).filter(Boolean).join('\n\n')
   return reply.map((_, i) => {
     const share = parts[i]

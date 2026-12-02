@@ -118,6 +118,28 @@ describe('CodeBlock', () => {
     expect(container.firstElementChild).toHaveClass('h-full')
   })
 
+  it('shows the last lines that arrive as its code ends, unless the reader scrolled up', () => {
+    // 20px a line, in a body 200px tall.
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
+      return this.querySelectorAll('code > span').length * 20
+    })
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(200)
+    const code = (n: number) => Array.from({ length: n }, (_, i) => `line ${i}`).join('\n')
+    const { container, rerender } = render(<CodeBlock code={code(30)} streaming />)
+    const body = container.querySelector('[dir="ltr"]') as HTMLElement
+    expect(body.scrollTop).toBe(600)
+    rerender(<CodeBlock code={code(40)} />)
+    expect(body.scrollTop).toBe(800)
+
+    const read = render(<CodeBlock code={code(30)} streaming />)
+    const reading = read.container.querySelector('[dir="ltr"]') as HTMLElement
+    reading.scrollTop = 100
+    fireEvent.scroll(reading)
+    read.rerender(<CodeBlock code={code(40)} />)
+    expect(reading.scrollTop).toBe(100)
+    vi.restoreAllMocks()
+  })
+
   it('breaks long lines only with wrap', () => {
     const { container, rerender } = render(<CodeBlock code="a very long line" />)
     const content = () => container.querySelector('code > span > span') as HTMLElement
@@ -174,6 +196,17 @@ describe('CodeBlock highlighting', () => {
     expect(lines(container)[2]?.textContent).toBe('c: 3')
     expect(isColored(lines(container)[2])).toBe(false)
     await waitFor(() => expect(isColored(lines(container)[2])).toBe(true))
+  })
+
+  it('draws a comment in italics, as the code theme sets it, and the code around it upright', async () => {
+    const { container } = render(<CodeBlock code={'const a = 1 // a note\n'} language="ts" />)
+    const token = (text: string) =>
+      [...container.querySelectorAll<HTMLElement>('code span[style]')].find((span) =>
+        span.textContent?.includes(text),
+      )
+    await waitFor(() => expect(token('const')).toBeDefined())
+    expect(token('a note')?.style.fontStyle).toBe('italic')
+    expect(token('const')?.style.fontStyle).toBe('')
   })
 
   it('colors a block drawn again from the highlighting it already did', async () => {

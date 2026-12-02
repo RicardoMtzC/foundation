@@ -314,6 +314,10 @@ A page declares its header in one place, and the shell shows it:
 - **`titleActions`** sit beside the title, for actions on the page's subject.
   **`actions`** sit at the end of the bar, for the page's commands: a detail
   page's Start, Stop or Terminal go here, not in a row of buttons below it.
+  When the bar runs out of room, their labels fold to icons and the trailing
+  ones move into a "…" menu, last first. `primary` on a `PageHeaderAction`,
+  such as an edit page's Save, keeps it in the bar while the others move; it
+  looks as the others do.
   `ActionToolbar` (from `./list`) is for the controls of a panel on the page,
   such as a log's follow and refresh: its buttons are outlined, and `primary`
   fills the one, if any, the panel leads to.
@@ -1101,6 +1105,25 @@ loaded shows no match, find asks again once that is read, until a match shows
 or the host says none is left, and Previous asks again after a load that failed
 or loaded nothing. The signal aborts once the reader changes the query or
 closes find.
+
+Find reads the messages the list doesn't draw by drawing them out of sight, so
+it finds what the view shows of them. With `findReadsStored`, it draws only
+those whose stored text (what the host gave: text, prompts, pastes, thoughts,
+results, decisions and a call's argument values) holds the query, matched as a
+server's search of the same history matches it, case folded. In a long session
+that is far less work, but a word only the view adds, such as a folded run's
+"Read 3 files" or a tool's label, is found in a message once its row is drawn,
+and not before. Rows on screen are read whole either way. Past 1,000 matches,
+find keeps the 1,000 nearest the reader and counts them as "1,000+"; stepping
+past the last kept moves on to the next.
+
+A reply of more than 100 parts is drawn in slices of about 50, each a row the
+list draws and lets go of on its own. Opening a session that ends in a turn of
+hundreds of calls draws only its end, and scrolling up draws the rest as the
+reader reaches it. The reply still reads as one: its runs fold once across
+slices, its prompt pins over any of them, find reaches every slice, and Copy
+under its end takes all of it. A host's tool slots are handed the message it
+gave, and `reveal(id)` with its id draws the reply from its first slice.
 
 A host's own list of conversations or sessions builds on `ConversationSidebar`
 with the same pieces the chat's list uses: `SidebarRow` with `SidebarRowBody`
